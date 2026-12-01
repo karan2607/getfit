@@ -31,6 +31,7 @@ export function ProgramCompleteCard({
   const [summary, setSummary] = useState<ProgramSummary | null>(null)
   const [error, setError] = useState('')
   const [felt, setFelt] = useState('')
+  const [reading, setReading] = useState('')
   const [metGoal, setMetGoal] = useState<boolean | null>(null)
   const [notes, setNotes] = useState('')
   const [saving, setSaving] = useState(false)
@@ -39,7 +40,14 @@ export function ProgramCompleteCard({
     let live = true
     api.workouts
       .planSummary(planId)
-      .then((s) => { if (live) setSummary(s) })
+      .then((s) => {
+        if (!live) return
+        setSummary(s)
+        // Prefilled with what the app already knows, so the question is
+        // "is this still right?" rather than homework.
+        const known = s.target?.latest_value ?? s.target?.known_value
+        if (known != null) setReading(String(known))
+      })
       .catch((err) => { if (live) setError(getErrorMessage(err)) })
     return () => { live = false }
   }, [planId])
@@ -47,12 +55,16 @@ export function ProgramCompleteCard({
   async function submit(dismissed: boolean) {
     setSaving(true)
     try {
+      const parsed = Number(reading)
       const saved = await api.workouts.programCheckin(planId, dismissed
         ? { dismissed: true }
         : {
             felt,
             ...(metGoal === null ? {} : { met_goal: metGoal }),
             notes,
+            ...(reading.trim() !== '' && Number.isFinite(parsed)
+              ? { target_value: parsed }
+              : {}),
           })
       onDone(saved)
     } catch (err) {
@@ -61,6 +73,24 @@ export function ProgramCompleteCard({
       setSaving(false)
     }
   }
+
+  /*
+   * Where the typed number lands against the goal.
+   *
+   * Direction comes from the target itself (`lower_is_better`), because a
+   * target weight is a cut for one client and a bulk for the next.
+   */
+  const verdict = (() => {
+    const t = summary?.target
+    const value = Number(reading)
+    if (!t || reading.trim() === '' || !Number.isFinite(value)) return ''
+    const hit = t.lower_is_better
+      ? value <= t.target_value
+      : value >= t.target_value
+    if (hit) return '✓ target hit'
+    const gap = Math.round(Math.abs(value - t.target_value) * 10) / 10
+    return `${gap}${t.unit} to go`
+  })()
 
   // A failed summary must not hide the fact that the program is over, which
   // is the whole complaint. The headline stands without the numbers.
@@ -106,7 +136,19 @@ export function ProgramCompleteCard({
                   key={lift.metric}
                   className="flex items-center justify-between px-4 py-2.5 text-sm"
                 >
-                  <span className="truncate pr-3">{lift.metric}</span>
+                  <span className="truncate pr-3">
+                    {lift.metric}
+                    {/* Which weeks this actually covers. Without it a lift
+                        first trained in week 5 read as the whole program --
+                        reported as "+5 and +10 seem to be from week 7 to
+                        week 8 and not from week 1 to 8". */}
+                    {lift.first_week != null && lift.last_week != null
+                      && lift.first_week !== lift.last_week && (
+                      <span className="text-white/40 ml-2 text-xs">
+                        wks {lift.first_week}–{lift.last_week}
+                      </span>
+                    )}
+                  </span>
                   <span className="flex-shrink-0 tabular-nums">
                     <span className="text-white/50">
                       {lift.start_value}
@@ -130,6 +172,45 @@ export function ProgramCompleteCard({
               You started this for:{' '}
               <span className="text-white">{summary.specific_goal}</span>
             </p>
+          )}
+
+          {/*
+            The question the program was actually set up to answer.
+            `program_target` has carried the goal and the starting
+            measurement since the plan was created, and the first version of
+            this card never asked for the other end of it -- it asked how
+            the body felt and called that the check-in.
+          */}
+          {summary.target && (
+            <div className="mt-6 bg-white/5 rounded-xl p-4">
+              <p className="text-sm font-semibold">{summary.target.label}</p>
+              <p className="text-sm text-white/60 mt-1">
+                {summary.target.start_value != null
+                  ? `You started at ${summary.target.start_value}${summary.target.unit} aiming for ${summary.target.target_value}${summary.target.unit}.`
+                  : `You were aiming for ${summary.target.target_value}${summary.target.unit}.`}
+              </p>
+              <label className="block mt-3">
+                <span className="text-sm">What is it now?</span>
+                <div className="flex items-center gap-2 mt-2">
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    step="any"
+                    value={reading}
+                    onChange={(e) => setReading(e.target.value)}
+                    className="w-28 bg-white/10 border border-white/20 rounded-lg px-3 py-2 text-sm tabular-nums focus:outline-none focus:border-accent-400"
+                  />
+                  <span className="text-sm text-white/60">
+                    {summary.target.unit}
+                  </span>
+                  {verdict && (
+                    <span className="text-sm font-semibold text-accent-400 ml-1">
+                      {verdict}
+                    </span>
+                  )}
+                </div>
+              </label>
+            </div>
           )}
 
           {/* The two questions the logs cannot answer. */}

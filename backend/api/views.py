@@ -3316,6 +3316,19 @@ def workout_plan_advance_week(request, plan_id):
 # whether the goal was met.
 # ---------------------------------------------------------------------------
 
+def _in_plan(plan):
+    """
+    Sets belonging to one program.
+
+    The recorded stamp first (0064), falling back to the FK chain for sets
+    logged before it that the backfill could not resolve. Both, because
+    neither alone is complete: old rows may have no stamp, and a row whose
+    Exercise was edited away has no chain.
+    """
+    from django.db.models import Q
+    return Q(plan=plan) | Q(plan__isnull=True, exercise__day__plan=plan)
+
+
 def _last_week_of(plan):
     """The last week the plan has, by its rows or its stated duration."""
     from django.db.models import Max as _Max
@@ -3370,6 +3383,86 @@ def _mark_program_finished(plan):
         return False
 
 
+#: The unit each program_target metric is measured in.
+#:
+#: `program_target` is set when the plan is created -- the AI proposes it and
+#: the client confirms -- as {metric, label, recommended_value,
+#: current_value}. That is the goal AND the starting measurement, which is
+#: the one start-to-end pair the client cannot get from their set logs.
+_TARGET_UNITS = {
+    'weight_kg': 'kg', 'weight_lb': 'lb',
+    'body_fat_pct': '%',
+    'running_km': 'km', 'running_miles': 'mi',
+    'lift_kg': 'kg', 'lift_lb': 'lb',
+}
+
+
+def _known_latest(user, metric):
+    """
+    The newest value the app already holds for a target metric, or None.
+
+    So the question reads "is this still right?" rather than sending the
+    client off to find a number the app could have offered.
+    """
+    try:
+        if metric in ('weight_kg', 'weight_lb'):
+            kg = getattr(getattr(user, 'profile', None), 'weight_kg', None)
+            if kg:
+                return (round(kg / KG_PER_LB, 1) if metric == 'weight_lb'
+                        else round(kg, 1))
+        if metric == 'body_fat_pct':
+            scan = (BodyScanResult.objects
+                    .filter(user=user, body_fat_pct__isnull=False)
+                    .order_by('-created_at').first())
+            if scan:
+                return round(scan.body_fat_pct, 1)
+    except Exception:
+        pass
+    return None
+
+
+def _target_progress(user, plan):
+    """
+    The goal set at the start, and where it stands.
+
+    This is what the check-in was missing. The first version asked how the
+    body felt and whether the goal was met as a yes/no, and reported
+    first-to-last weight per lift -- all of it computed or subjective, none
+    of it the measurement the program was actually aimed at. A target of
+    191.9 lb from a start of 196.9 is answered by one number, and only the
+    client has it.
+
+    `latest_value` is what they have already told us for THIS plan;
+    `known_value` is the app's own last reading, offered as the default.
+    """
+    target = plan.program_target if isinstance(plan.program_target, dict) else None
+    if not target:
+        return None
+    metric = (target.get('metric') or '').strip()
+    goal = target.get('recommended_value')
+    start = target.get('current_value')
+    if goal is None:
+        return None
+
+    answered = (ProgramCheckin.objects
+                .filter(plan=plan, metric=metric, end_value__isnull=False)
+                .order_by('-created_at').first())
+
+    return {
+        'metric': metric,
+        'label': target.get('label') or 'Target',
+        'unit': _TARGET_UNITS.get(metric, ''),
+        'start_value': start,
+        'target_value': goal,
+        'latest_value': answered.end_value if answered else None,
+        'known_value': _known_latest(user, metric),
+        # Which way is progress. Read from the target itself rather than
+        # from the metric name, because "target weight" is a cut for one
+        # client and a bulk for the next.
+        'lower_is_better': (start is not None and goal < start),
+    }
+
+
 #: How many lifts the summary reports progress on. More than this and the
 #: card becomes a spreadsheet; the point is the headline.
 _SUMMARY_LIFTS = 6
@@ -3389,13 +3482,42 @@ def _program_lift_progress(user, plan, unit):
     """
     rows = (
         SetLog.objects
-        .filter(exercise__day__plan=plan, workout_session__user=user,
+        .filter(_in_plan(plan), workout_session__user=user,
                 is_completed=True, weight_kg__isnull=False,
                 weight_kg__gt=0)
         .values('exercise_name', 'weight_kg', 'reps_completed',
-                'workout_session__started_at')
+                'week_number', 'workout_session__started_at')
         .order_by('workout_session__started_at')
     )
+
+    started = plan.activated_at or plan.created_at
+
+    def week_of(when, recorded=None):
+        """
+        Which week of the program a session falls in.
+
+        Reported: "these numbers of +5 and +10 seem to be from week 7 to
+        week 8 and not from week 1 to 8." Half right, and the useful half:
+        the first T-Bar Row set in that plan was logged in week 5, because
+        the lift was not in the plan's earlier weeks at all. So first-to-last
+        was a real number over a span the card never stated, and a reader
+        reasonably assumed it meant the whole program.
+
+        Reporting the span is the fix. Hiding a lift that joined late would
+        throw away real progress, and stretching it back to week 1 would
+        invent a starting weight that was never lifted.
+
+        From the stamp written at log time where there is one; the date
+        arithmetic is only for sets logged before 0064. Counting calendar
+        weeks from the plan's start gets it wrong for anyone who trained
+        ahead of or behind the schedule, which is most people.
+        """
+        if recorded:
+            return recorded
+        if not started or not when:
+            return None
+        week = int((when - started).days // 7) + 1
+        return max(1, min(week, plan.duration_weeks or week))
 
     by_lift = {}
     for row in rows:
@@ -3403,11 +3525,16 @@ def _program_lift_progress(user, plan, unit):
         canonical = exercise_names.canonical(name)
         slot = by_lift.setdefault(exercise_names.key(canonical), {
             'name': canonical, 'first': None, 'last': None, 'sets': 0,
+            'first_week': None, 'last_week': None,
         })
         slot['sets'] += 1
+        when = row['workout_session__started_at']
+        week = week_of(when, row.get('week_number'))
         if slot['first'] is None:
             slot['first'] = row['weight_kg']
+            slot['first_week'] = week
         slot['last'] = row['weight_kg']
+        slot['last_week'] = week
 
     def to_unit(kg):
         return round(kg / KG_PER_LB, 1) if unit == 'lb' else round(kg, 1)
@@ -3425,6 +3552,8 @@ def _program_lift_progress(user, plan, unit):
             'end_value': end,
             'change': round(end - start, 1),
             'sets': slot['sets'],
+            'first_week': slot['first_week'],
+            'last_week': slot['last_week'],
         })
 
     # Biggest gain first; the lifts that went nowhere are still shown, below.
@@ -3443,8 +3572,7 @@ def _program_summary(user, plan):
     workouts = sessions.count()
 
     sets = SetLog.objects.filter(
-        exercise__day__plan=plan, workout_session__user=user,
-        is_completed=True)
+        _in_plan(plan), workout_session__user=user, is_completed=True)
     set_count = sets.count()
 
     volume_kg = 0.0
@@ -3472,6 +3600,7 @@ def _program_summary(user, plan):
         'specific_goal': plan.specific_goal or '',
         'program_target': plan.program_target or None,
         'lifts': _program_lift_progress(user, plan, unit),
+        'target': _target_progress(user, plan),
         'checked_in': plan.goal_check_in_shown,
         'completed_at': plan.completed_at,
     }
@@ -3501,6 +3630,36 @@ def workout_plan_checkin(request, plan_id):
         notes = (request.data.get('notes') or '').strip()
         felt = (request.data.get('felt') or '').strip()
         met_goal = request.data.get('met_goal')
+
+        # The number the whole program was aimed at. Stored against the
+        # target's own metric with the starting measurement beside it, which
+        # is what `ProgramCheckin.start_value`/`end_value` were added for in
+        # migration 0020 and what nothing had ever written.
+        target = _target_progress(request.user, plan)
+        reading = request.data.get('target_value')
+        if target and reading not in (None, ''):
+            try:
+                reading = float(reading)
+            except (TypeError, ValueError):
+                return Response(
+                    {'target_value': 'Must be a number.'},
+                    status=status.HTTP_400_BAD_REQUEST)
+            ProgramCheckin.objects.create(
+                user=request.user, plan=plan, metric=target['metric'],
+                start_value=target['start_value'], end_value=reading)
+            # A current weight belongs on the profile too, or it is stranded
+            # in a check-in row and the next plan is still targeted off the
+            # old reading.
+            if target['metric'] in ('weight_kg', 'weight_lb'):
+                try:
+                    profile = request.user.profile
+                    profile.weight_kg = (reading * KG_PER_LB
+                                         if target['metric'] == 'weight_lb'
+                                         else reading)
+                    profile.save(update_fields=['weight_kg'])
+                except Exception as exc:
+                    logger.warning('could not store weight from check-in: %s',
+                                   exc)
 
         reflection = []
         if felt:
@@ -3751,6 +3910,15 @@ def workout_session_log_set(request, session_id):
     # this set was asked for.
     if not log.target_reps:
         log.target_reps = exercise.reps
+
+    # Which program and which week, stamped at log time for the same reason.
+    # The FK chain through `exercise` answers with the plan as it is now and
+    # answers nothing at all once a plan edit has deleted the row.
+    if log.plan_id is None:
+        day = getattr(exercise, 'day', None)
+        if day is not None:
+            log.plan_id = day.plan_id
+            log.week_number = day.week_number
 
     # Enforce the measurement-type field contract on write. This endpoint
     # previously accepted whatever the client sent, which is how seconds ended up

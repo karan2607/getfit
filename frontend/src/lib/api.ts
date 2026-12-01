@@ -885,6 +885,27 @@ export interface ProgramLiftProgress {
   end_value: number
   change: number
   sets: number
+  /** Which weeks of the program this lift was actually trained in. */
+  first_week: number | null
+  last_week: number | null
+}
+
+/**
+ * The measurable goal set when the plan was created, and where it stands.
+ *
+ * `start_value` is the reading taken at the start; `latest_value` is what
+ * the client has since told us; `known_value` is the app's own last
+ * reading, offered as the default so the question is a confirmation.
+ */
+export interface ProgramTarget {
+  metric: string
+  label: string
+  unit: string
+  start_value: number | null
+  target_value: number
+  latest_value: number | null
+  known_value: number | null
+  lower_is_better: boolean
 }
 
 export interface ProgramSummary {
@@ -899,6 +920,7 @@ export interface ProgramSummary {
   specific_goal: string
   program_target: Record<string, unknown> | null
   lifts: ProgramLiftProgress[]
+  target: ProgramTarget | null
   checked_in: boolean
   completed_at: string | null
 }
@@ -907,6 +929,8 @@ export interface ProgramCheckinInput {
   felt?: string
   met_goal?: boolean
   notes?: string
+  /** The client's latest reading of the program's own target metric. */
+  target_value?: number
   dismissed?: boolean
 }
 
