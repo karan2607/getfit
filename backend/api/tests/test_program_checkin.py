@@ -190,3 +190,66 @@ class ProgramCheckinTests(TestCase):
             res = (client.get(url) if 'summary' in url
                    else client.post(url, {'dismissed': True}, format='json'))
             self.assertEqual(res.status_code, 404)
+
+
+class ReopenTheCheckinMigrationTests(TestCase):
+    """
+    Migration 0062, against synthetic rows.
+
+    The local database is empty, so a data migration proves nothing by
+    running -- it has to be run against rows that look like production's.
+    The migration function takes `apps`, so the real registry can stand in
+    for the historical one here.
+    """
+
+    def setUp(self):
+        from django.apps import apps as registry
+        self.registry = registry
+        self.user = User.objects.create_user(email='mig@test.local',
+                                             password='x')
+
+    def plan(self, title, shown):
+        return WorkoutPlan.objects.create(
+            user=self.user, title=title, duration_weeks=8, current_week=8,
+            goal_check_in_shown=shown)
+
+    def test_a_flag_set_by_finishing_is_re_opened(self):
+        from importlib import import_module
+        unshow = import_module(
+            'api.migrations.0062_unshow_the_unshown_checkin').unshow
+
+        stale = self.plan('reached the end', shown=True)
+        answered = self.plan('actually answered', shown=True)
+        ProgramCheckin.objects.create(user=self.user, plan=answered,
+                                      metric='reflection', notes='felt good')
+        untouched = self.plan('still mid-program', shown=False)
+
+        unshow(self.registry, None)
+
+        stale.refresh_from_db()
+        answered.refresh_from_db()
+        untouched.refresh_from_db()
+        self.assertFalse(stale.goal_check_in_shown,
+                         'a flag no card ever earned stays set')
+        self.assertTrue(answered.goal_check_in_shown,
+                        'an answered check-in was re-opened')
+        self.assertFalse(untouched.goal_check_in_shown)
+
+    def test_running_it_twice_changes_nothing_the_second_time(self):
+        answered = self.plan('answered after the first run', shown=True)
+
+        from importlib import import_module
+        unshow_fn = import_module(
+            'api.migrations.0062_unshow_the_unshown_checkin').unshow
+        unshow_fn(self.registry, None)
+        answered.refresh_from_db()
+        self.assertFalse(answered.goal_check_in_shown)
+
+        # The client answers, then the migration is replayed.
+        ProgramCheckin.objects.create(user=self.user, plan=answered,
+                                      metric='reflection', notes='done')
+        answered.goal_check_in_shown = True
+        answered.save(update_fields=['goal_check_in_shown'])
+        unshow_fn(self.registry, None)
+        answered.refresh_from_db()
+        self.assertTrue(answered.goal_check_in_shown)
