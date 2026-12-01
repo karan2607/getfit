@@ -104,6 +104,49 @@ class DeloadHoldsTheWeightTests(TestCase):
                                      unit='lb')
         self.assertLess(out['weight'], 100.0)
 
+    # -- a deload written on the day, not the week ------------------------
+
+    def labelled_day(self, number, name='Pull', focus=''):
+        day = WorkoutDay.objects.create(
+            plan=self.plan, day_number=1, week_number=number, name=name,
+            focus=focus)
+        return Exercise.objects.create(
+            day=day, name='Cable Row', sets=3, reps='10-12', order=0,
+            measurement_type=et.WEIGHT_REPS)
+
+    def test_a_day_named_deload_holds_on_the_session_screen(self):
+        """
+        Reported again: "I am being asked to increase lbs in a de-load
+        week." The generated plan labels the DAY ("Pull - Deload") with no
+        phase map and no cut in the rows, so the week check said no and the
+        topped range earned an increment.
+        """
+        hard = self.week(7, sets=3, reps='10-12')
+        self.log(hard, 10, 25, 12)
+        self.log(hard, 3, 25, 12)
+        easy = self.labelled_day(8, name='Pull - Deload')
+        self.assertFalse(views.looks_like_a_deload(self.plan, 8))
+
+        session = WorkoutSession.objects.create(
+            user=self.user, day_name=easy.day.name, exercise_day=easy.day)
+        out = weights.suggest_for_session(session, unit='lb')[str(easy.id)]
+        self.assertEqual(out['weight'], 25.0)
+        self.assertIn('deload', out['basis'])
+
+    def test_a_day_whose_focus_says_deload_holds_in_the_drawer(self):
+        hard = self.week(7, sets=3, reps='10-12')
+        self.log(hard, 10, 25, 12)
+        self.log(hard, 3, 25, 12)
+        easy = self.labelled_day(8, focus='Deload (Back, Biceps)')
+
+        out = weights.suggest_weight(self.user, easy, target_reps='10-12',
+                                     unit='lb')
+        self.assertEqual(out['weight'], 25.0)
+        advice = views._build_exercise_advice(
+            self.user, easy.name, et.WEIGHT_REPS, '10-12', 'lb', exercise=easy)
+        self.assertIn('Deload', advice['recommended_weight'] or '')
+        self.assertNotIn('27.5', advice['recommended_weight'] or '')
+
     # -- and the week that is not a deload still progresses ---------------
 
     def test_an_ordinary_week_still_gets_its_increment(self):

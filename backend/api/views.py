@@ -1597,6 +1597,28 @@ def looks_like_a_deload(plan, week_number):
     return volume <= previous * _DELOAD_DROP and sets <= previous_sets
 
 
+def day_is_a_deload(day):
+    """
+    Whether this training day is a deload: by its week, or by its own label.
+
+    Reported again after the week-level check shipped: "Suggested is still
+    wrong I feel. I am being asked to increase lbs in a de-load week." The
+    generated plans write the deload onto the DAY -- "Full Lower Body -
+    Deload", focus "Deload (Back, Biceps, Rear Delts)" -- and the client
+    reads that label on the session screen. The week check misses it when
+    there is no phase map and the rows do not cut a quarter of the work
+    (or the week before is gone), so the day said deload while the number
+    went up. Same loose name match as `is_deload`, for the same reason.
+    """
+    if day is None:
+        return False
+    if is_deload({'name': getattr(day, 'name', ''),
+                  'focus': getattr(day, 'focus', '')}):
+        return True
+    return looks_like_a_deload(getattr(day, 'plan', None),
+                               getattr(day, 'week_number', 0) or 0)
+
+
 def _week_generate_prompt(plan, week_number, profile, preferred_unit='lb',
                           user_note='', history=None, previous_week=None):
     """
@@ -3316,6 +3338,12 @@ def workout_plan_advance_week(request, plan_id):
 # whether the goal was met.
 # ---------------------------------------------------------------------------
 
+def _session_in_plan(plan):
+    """Sessions belonging to one program: the stamp, else the old chain."""
+    from django.db.models import Q
+    return Q(plan=plan) | Q(plan__isnull=True, exercise_day__plan=plan)
+
+
 def _in_plan(plan):
     """
     Sets belonging to one program.
@@ -3567,7 +3595,7 @@ def _program_summary(user, plan):
 
     sessions = (
         WorkoutSession.objects
-        .filter(user=user, exercise_day__plan=plan, is_completed=True)
+        .filter(_session_in_plan(plan), user=user, is_completed=True)
     )
     workouts = sessions.count()
 
@@ -3758,7 +3786,11 @@ def workout_sessions(request):
                 data['conflict_day_name'] = conflict_name
                 return Response(data, status=status.HTTP_200_OK)
 
-    session = WorkoutSession.objects.create(user=request.user, exercise_day=day, day_name=day.name)
+    # `plan` is stamped here for the same reason `day_name` is: the day row
+    # it points at does not survive a week being regenerated.
+    session = WorkoutSession.objects.create(
+        user=request.user, exercise_day=day, day_name=day.name,
+        plan=day.plan)
 
     # Track current day in plan
     plan = day.plan
@@ -4573,8 +4605,7 @@ def _build_exercise_advice(user, exercise_name, measurement_type, reps, unit,
         return blank
 
     day = getattr(exercise, 'day', None)
-    deload = looks_like_a_deload(getattr(day, 'plan', None),
-                                 getattr(day, 'week_number', 0) or 0)
+    deload = day_is_a_deload(day)
 
     logs, metric = _exercise_history(user, exercise_name, measurement_type)
     if not logs:

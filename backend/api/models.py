@@ -550,6 +550,17 @@ class WorkoutSession(models.Model):
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='workout_sessions')
     exercise_day = models.ForeignKey(WorkoutDay, on_delete=models.SET_NULL, null=True, blank=True)
     day_name = models.CharField(max_length=255, blank=True)  # denormalized — survives day deletion
+    # Which program this session belonged to.
+    #
+    # `exercise_day` is SET_NULL and regenerating a week deletes day rows,
+    # so a session whose day is gone was attributable to no plan at all.
+    # On one real account 22 of 42 sessions inside a program's own dates had
+    # lost their day, and the end-of-program summary therefore reported 20
+    # workouts out of 42 and listed only the lifts from the weeks that
+    # happened to survive.
+    plan = models.ForeignKey('WorkoutPlan', on_delete=models.SET_NULL,
+                             null=True, blank=True,
+                             related_name='sessions')
     started_at = models.DateTimeField(auto_now_add=True)
     completed_at = models.DateTimeField(null=True, blank=True)
     notes = models.TextField(blank=True)

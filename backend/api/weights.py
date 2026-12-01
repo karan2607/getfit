@@ -415,10 +415,8 @@ def _deload_for(exercise):
     session screen and the exercise drawer run through here, and a hold that
     only one of them applies is the two-numbers-for-one-lift bug again.
     """
-    from .views import looks_like_a_deload
-    day = getattr(exercise, 'day', None)
-    return looks_like_a_deload(getattr(day, 'plan', None),
-                               getattr(day, 'week_number', 0) or 0)
+    from .views import day_is_a_deload
+    return day_is_a_deload(getattr(exercise, 'day', None))
 
 
 def suggest_weight(user, exercise, target_reps=None, unit='lb',
@@ -624,9 +622,8 @@ def suggest_for_session(session, unit='lb', actuals=None):
     day_exercises = list(day.exercises.all().order_by('order'))
     # Once for the day, not once per exercise: it reads every row of two
     # weeks to compare their volume.
-    from .views import looks_like_a_deload
-    deload = looks_like_a_deload(getattr(day, 'plan', None),
-                                 getattr(day, 'week_number', 0) or 0)
+    from .views import day_is_a_deload
+    deload = day_is_a_deload(day)
 
     today = {}
     for log in session.set_logs.all():
