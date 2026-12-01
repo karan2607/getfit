@@ -368,6 +368,18 @@ class WorkoutPlan(models.Model):
     equipment = models.CharField(max_length=20, choices=EQUIPMENT_CHOICES,
                                  blank=True, default='')
     program_target = models.JSONField(null=True, blank=True)
+    # When the last training day of the last week was finished.
+    #
+    # `is_active` cannot carry this. It is read by the dashboard, the MCP
+    # tools and the chat's plan context, so clearing it the moment a program
+    # ends would take "your current plan" away from the agent exactly when
+    # the client wants to talk about what they just finished. It is also
+    # already spoken for: activating the next plan clears it.
+    #
+    # So a program has two independent facts -- which plan the app is
+    # pointed at, and whether that plan is over. A completed plan moves out
+    # of the current-program UI and into the past, and stays answerable.
+    completed_at = models.DateTimeField(null=True, blank=True)
     goal_check_in_shown = models.BooleanField(default=False)
 
     # ---- per-week generation -------------------------------------------

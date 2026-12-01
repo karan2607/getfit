@@ -900,6 +900,7 @@ export interface ProgramSummary {
   program_target: Record<string, unknown> | null
   lifts: ProgramLiftProgress[]
   checked_in: boolean
+  completed_at: string | null
 }
 
 export interface ProgramCheckinInput {
@@ -930,6 +931,8 @@ export interface WorkoutPlan {
     unit?: string
   } | null
   goal_check_in_shown: boolean
+  /** When the last training day of the last week was finished, or null. */
+  completed_at: string | null
   /** 'bodyweight' | 'home gym' | 'full gym'; '' when unknown (older plans). */
   equipment?: string
   data_version?: number

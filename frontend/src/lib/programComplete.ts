@@ -38,3 +38,22 @@ export function shouldAskCheckin(opts: {
 }): boolean {
   return !opts.checkedIn && isProgramComplete(opts)
 }
+
+
+/**
+ * Current plans and past ones, newest finish first.
+ *
+ * A plan is past when the SERVER says so (`completed_at`), not when the
+ * client's day arithmetic says so: the two agree today, but the server's
+ * answer is the one that survives a page the client has not loaded yet.
+ */
+export function partitionPlans<T extends { completed_at?: string | null }>(
+  plans: T[],
+): { current: T[]; past: T[] } {
+  return {
+    current: plans.filter((p) => !p.completed_at),
+    past: plans
+      .filter((p) => p.completed_at)
+      .sort((a, b) => (b.completed_at ?? '').localeCompare(a.completed_at ?? '')),
+  }
+}

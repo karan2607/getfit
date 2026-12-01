@@ -25,7 +25,7 @@ import ConfirmModal from '../components/ConfirmModal'
 import TemplatePicker from '../components/workout/TemplatePicker'
 import { compressImage } from '../lib/imageUtils'
 import { shouldPromptNextWeek } from '../lib/nextWeekPrompt'
-import { isProgramComplete, shouldAskCheckin } from '../lib/programComplete'
+import { isProgramComplete, partitionPlans, shouldAskCheckin } from '../lib/programComplete'
 import { ProgramCompleteCard } from '../components/workout/ProgramCompleteCard'
 import { forgetActiveWorkout, rememberActiveWorkout } from '../lib/activeWorkout'
 
@@ -923,7 +923,8 @@ function PlanDetail({ planId }: { planId: string }) {
   })
   // The last week, finished. `shouldPromptNextWeek` already refuses to fire
   // here; this is what should have been happening instead.
-  const programDone = isProgramComplete({ days: currentWeekDays, currentWeek, maxWeek })
+  const programDone = !!plan.completed_at
+    || isProgramComplete({ days: currentWeekDays, currentWeek, maxWeek })
   const askCheckin = shouldAskCheckin({
     days: currentWeekDays,
     currentWeek,
@@ -2374,6 +2375,82 @@ function ProgressTab() {
 
 // ── Plan List ──────────────────────────────────────────────────────────────
 
+/**
+ * One plan in the list, current or past.
+ *
+ * Extracted when the list split in two: the alternative was the same forty
+ * lines of markup twice, which is how two lists drift apart.
+ */
+function PlanCard({
+  plan,
+  activating,
+  onOpen,
+  onActivate,
+  onDelete,
+}: {
+  plan: WorkoutPlan
+  activating: string | null
+  onOpen: () => void
+  onActivate: () => void
+  onDelete: () => void
+}) {
+  const done = !!plan.completed_at
+  return (
+    <div
+      className={`bg-white rounded-2xl border-2 p-5 cursor-pointer transition-colors ${
+        done
+          ? 'border-gray-100 hover:border-gray-200 opacity-80'
+          : plan.is_active
+            ? 'border-brand-400'
+            : 'border-gray-100 hover:border-gray-200'
+      }`}
+      onClick={onOpen}
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-2 mb-1">
+            {/* A finished program said "Active", which is what made it
+                indistinguishable from the plan you train on tomorrow. */}
+            {done ? (
+              <span className="text-xs font-semibold text-accent-600 bg-accent-50 px-2 py-0.5 rounded-full">
+                ✓ Completed
+              </span>
+            ) : plan.is_active ? (
+              <span className="text-xs font-semibold text-brand-500 bg-brand-50 px-2 py-0.5 rounded-full">Active</span>
+            ) : null}
+            <h3 className="font-semibold text-gray-900 truncate">{plan.title}</h3>
+          </div>
+          {plan.description && <p className="text-sm text-gray-500 line-clamp-2">{plan.description}</p>}
+          <p className="text-xs text-gray-400 mt-1">
+            {done
+              ? `Finished ${formatDayLabel(plan.completed_at!)}`
+              : plan.duration_weeks
+                ? `${plan.duration_weeks} weeks`
+                : ''}
+          </p>
+        </div>
+        <div className="flex items-center gap-2 flex-shrink-0">
+          {!plan.is_active && !done && (
+            <button
+              onClick={(e) => { e.stopPropagation(); onActivate() }}
+              disabled={activating !== null}
+              className="text-xs text-white bg-accent-500 hover:bg-accent-600 disabled:opacity-60 font-semibold px-3 py-1.5 rounded-lg transition-colors"
+            >
+              {activating === plan.id ? 'Activating…' : 'Set active'}
+            </button>
+          )}
+          <button
+            onClick={(e) => { e.stopPropagation(); onDelete() }}
+            className="text-xs text-white bg-danger-500 hover:bg-danger-600 font-semibold px-3 py-1.5 rounded-lg transition-colors"
+          >
+            Delete
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function PlanList({
   plans,
   setPlans,
@@ -2412,6 +2489,19 @@ function PlanList({
    */
   const [activating, setActivating] = useState<string | null>(null)
 
+  /*
+   * A finished program is not a plan you are on.
+   *
+   * Reported: "It should go away from workouts page and go into its own
+   * past or completed page right on finishing." It used to sit in the one
+   * flat list wearing an "Active" badge, indistinguishable from the plan
+   * you train on tomorrow.
+   *
+   * Grouping rather than hiding: a past program is the only record of what
+   * was done, and its check-in and summary live behind it.
+   */
+  const { current, past } = partitionPlans(plans)
+
   async function handleActivate(id: string) {
     if (activating) return
     setActivating(id)
@@ -2443,47 +2533,56 @@ function PlanList({
           </button>
         </div>
       ) : (
-        <div className="space-y-3">
-          {plans.map((plan) => (
-            <div
-              key={plan.id}
-              className={`bg-white rounded-2xl border-2 p-5 cursor-pointer transition-colors ${plan.is_active ? 'border-brand-400' : 'border-gray-100 hover:border-gray-200'}`}
-              onClick={() => navigate(`/workouts/${plan.id}`)}
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2 mb-1">
-                    {plan.is_active && (
-                      <span className="text-xs font-semibold text-brand-500 bg-brand-50 px-2 py-0.5 rounded-full">Active</span>
-                    )}
-                    <h3 className="font-semibold text-gray-900 truncate">{plan.title}</h3>
-                  </div>
-                  {plan.description && <p className="text-sm text-gray-500 line-clamp-2">{plan.description}</p>}
-                  {plan.duration_weeks && (
-                    <p className="text-xs text-gray-400 mt-1">{plan.duration_weeks} weeks</p>
-                  )}
-                </div>
-                <div className="flex items-center gap-2 flex-shrink-0">
-                  {!plan.is_active && (
-                    <button
-                      onClick={(e) => { e.stopPropagation(); handleActivate(plan.id) }}
-                      disabled={activating !== null}
-                      className="text-xs text-white bg-accent-500 hover:bg-accent-600 disabled:opacity-60 font-semibold px-3 py-1.5 rounded-lg transition-colors"
-                    >
-                      {activating === plan.id ? 'Activating…' : 'Set active'}
-                    </button>
-                  )}
-                  <button
-                    onClick={(e) => { e.stopPropagation(); setConfirmDeleteId(plan.id) }}
-                    className="text-xs text-white bg-danger-500 hover:bg-danger-600 font-semibold px-3 py-1.5 rounded-lg transition-colors"
-                  >
-                    Delete
-                  </button>
-                </div>
+        <>
+          {current.length > 0 && (
+            <div className="space-y-3">
+              {current.map((plan) => (
+                <PlanCard
+                  key={plan.id}
+                  plan={plan}
+                  activating={activating}
+                  onOpen={() => navigate(`/workouts/${plan.id}`)}
+                  onActivate={() => handleActivate(plan.id)}
+                  onDelete={() => setConfirmDeleteId(plan.id)}
+                />
+              ))}
+            </div>
+          )}
+
+          {past.length > 0 && (
+            <div className={current.length > 0 ? 'mt-8' : ''}>
+              <p className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-3">
+                Completed
+              </p>
+              <div className="space-y-3">
+                {past.map((plan) => (
+                  <PlanCard
+                    key={plan.id}
+                    plan={plan}
+                    activating={activating}
+                    onOpen={() => navigate(`/workouts/${plan.id}`)}
+                    onActivate={() => handleActivate(plan.id)}
+                    onDelete={() => setConfirmDeleteId(plan.id)}
+                  />
+                ))}
               </div>
             </div>
-          ))}
-        </div>
+          )}
+
+          {current.length === 0 && past.length > 0 && (
+            <div className="mt-8 text-center">
+              <p className="text-sm text-gray-500 mb-3">
+                That program is done. Ready for the next one?
+              </p>
+              <button
+                onClick={onGenerate}
+                className="bg-brand-500 hover:bg-brand-600 text-white text-sm font-medium px-5 py-2.5 rounded-xl transition-colors"
+              >
+                Generate plan
+              </button>
+            </div>
+          )}
+        </>
       )}
       {confirmDeleteId && (
         <ConfirmModal

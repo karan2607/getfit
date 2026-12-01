@@ -3286,6 +3286,7 @@ def workout_plan_advance_week(request, plan_id):
         #
         # The flag is now set where it means something: when the client has
         # actually answered, or dismissed, the check-in.
+        _mark_program_finished(plan)
         return Response({'detail': 'Program complete',
                          'current_week': plan.current_week,
                          'program_complete': True})
@@ -3314,6 +3315,60 @@ def workout_plan_advance_week(request, plan_id):
 # things asked are the ones only the client knows -- how it felt, and
 # whether the goal was met.
 # ---------------------------------------------------------------------------
+
+def _last_week_of(plan):
+    """The last week the plan has, by its rows or its stated duration."""
+    from django.db.models import Max as _Max
+    day_max = plan.days.aggregate(m=_Max('week_number'))['m'] or 1
+    return max(day_max, plan.duration_weeks or 1)
+
+
+def program_is_finished(plan):
+    """
+    Whether every training day of the plan's last week is done.
+
+    The same rule the plan page draws the finished state from, so the
+    client and the server cannot disagree about whether a program is over.
+    Rest days do not count: a program whose last week ends in two rest days
+    is over when the training stops, not two days later.
+    """
+    if plan is None:
+        return False
+    last_week = _last_week_of(plan)
+    if (plan.current_week or 1) < last_week:
+        return False
+    training = [d for d in plan.days.all()
+                if d.week_number == last_week and not d.is_rest_day]
+    return bool(training) and all(d.last_completed_at for d in training)
+
+
+def _mark_program_finished(plan):
+    """
+    Move a finished program into the past, once.
+
+    Called where a program can become finished rather than from a single
+    place, because there are three: finishing the last workout (the usual
+    way, and the one the report meant by "right on finishing"), pressing
+    End week on the last week, and answering the check-in.
+
+    `is_active` is deliberately NOT cleared -- see the field's comment on
+    the model. Best-effort: this must never be the reason completing a
+    workout fails.
+    """
+    if plan is None or plan.completed_at:
+        return False
+    try:
+        if not program_is_finished(plan):
+            return False
+        from django.utils import timezone as tz
+        plan.completed_at = tz.now()
+        plan.save(update_fields=['completed_at'])
+        return True
+    except Exception as exc:
+        logger.warning('could not mark plan %s finished: %s',
+                       getattr(plan, 'id', '?'), exc)
+        return False
+
 
 #: How many lifts the summary reports progress on. More than this and the
 #: card becomes a spreadsheet; the point is the headline.
@@ -3418,6 +3473,7 @@ def _program_summary(user, plan):
         'program_target': plan.program_target or None,
         'lifts': _program_lift_progress(user, plan, unit),
         'checked_in': plan.goal_check_in_shown,
+        'completed_at': plan.completed_at,
     }
 
 
@@ -3474,6 +3530,7 @@ def workout_plan_checkin(request, plan_id):
     if not plan.goal_check_in_shown:
         plan.goal_check_in_shown = True
         plan.save(update_fields=['goal_check_in_shown'])
+    _mark_program_finished(plan)
 
     return Response(_program_summary(request.user, plan))
 
@@ -3657,6 +3714,10 @@ def workout_session_detail(request, session_id):
     # it must never affect completing a workout.
     if session.is_completed:
         _maybe_autoprepare_next_week(session)
+        # "It should go away from workouts page and go into its own past or
+        # completed page right on finishing." This is the "on finishing".
+        day = session.exercise_day
+        _mark_program_finished(getattr(day, 'plan', None) if day else None)
 
     return Response(WorkoutSessionSerializer(session).data)
 

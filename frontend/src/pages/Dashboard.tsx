@@ -89,6 +89,20 @@ export default function Dashboard() {
 
   // In-progress session takes priority; otherwise use current_day_order from plan.
   const anyInProgressSession = recentSessions.find((s) => !s.is_completed)
+  /*
+   * A finished program stops being the thing to do today.
+   *
+   * Reported: "It should go away from workouts page and go into its own
+   * past or completed page right on finishing." The dashboard was the other
+   * half of that -- week 8 kept offering a Start button after the program
+   * was over, because nothing distinguished "pointed at this plan" from
+   * "still running it".
+   *
+   * `is_active` is left alone on purpose, so the chat and the MCP tools can
+   * still answer questions about the program that just ended.
+   */
+  const programDone = !!activePlan?.completed_at
+
   const inProgressDay = anyInProgressSession && activePlan
     ? activePlan.days.find((d) =>
         anyInProgressSession.exercise_day_id
@@ -209,7 +223,7 @@ export default function Dashboard() {
           <StatCard label="Body Scan" value="—" sub="No scans yet" color="amber" />
         )}
         <StatCard
-          label="Active Plan"
+          label={programDone ? 'Last Program' : 'Active Plan'}
           value={activePlan ? '✓' : '—'}
           // Never "No workout plan" while one is saved: that was read as the
           // plan having been lost, when it only needed activating.
@@ -226,7 +240,22 @@ export default function Dashboard() {
       {/* Today's workout */}
       <div className="mb-6">
         <SectionHeader title="Today's Workout" to="/workouts" linkLabel="All workouts" />
-        {activePlan && todayWorkout ? (
+        {programDone ? (
+          <Link
+            to={`/workouts/${activePlan!.id}`}
+            className="block bg-white rounded-2xl border border-accent-200 bg-accent-50/40 p-5 hover:border-accent-300 transition-colors"
+          >
+            <p className="text-xs font-bold uppercase tracking-wider text-accent-600">
+              Program complete
+            </p>
+            <h3 className="font-semibold text-ink-600 mt-1">{activePlan!.title}</h3>
+            <p className="text-sm text-gray-500 mt-1">
+              {activePlan!.goal_check_in_shown
+                ? 'See how it went, or start your next program.'
+                : 'There is a check-in waiting with how it went.'}
+            </p>
+          </Link>
+        ) : activePlan && todayWorkout ? (
           <div className={`bg-white rounded-2xl border p-4 ${todayCompletedSession ? 'border-accent-200 bg-accent-50/40' : 'border-gray-100'}`}>
             <div className="flex items-center justify-between mb-3">
               <div>
