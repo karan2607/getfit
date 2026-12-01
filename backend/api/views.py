@@ -27,7 +27,7 @@ from .models import (
     ExerciseGuide, MealGuide,
     HealthConnection, HealthDailySummary, HealthWorkout,
     Feedback, FeedbackMessage, ApiKey,
-    PlanChange, PlanSnapshot,
+    PlanChange, PlanSnapshot, ProgramCheckin,
 )
 from .serializers import (
     RegisterSerializer,
@@ -3276,15 +3276,206 @@ def workout_plan_advance_week(request, plan_id):
     day_max = plan.days.aggregate(m=_Max('week_number'))['m'] or 1
     max_week = max(day_max, plan.duration_weeks or 1)
     if plan.current_week >= max_week:
-        # Last week done — flag check-in if not shown
-        if not plan.goal_check_in_shown:
-            plan.goal_check_in_shown = True
-            plan.save(update_fields=['goal_check_in_shown'])
-        return Response({'detail': 'Program complete', 'current_week': plan.current_week, 'program_complete': True})
+        # The program is over. This used to set `goal_check_in_shown` right
+        # here, which is why nothing ever happened: the flag that gates the
+        # check-in was marked "shown" by the very event that should have
+        # raised it, and the check-in itself was never built at all --
+        # `ProgramCheckin` has been a table with no code since migration
+        # 0020. Reported 1 Dec: "Nothing happens on program complete. What
+        # happened on progress questions and stuff?"
+        #
+        # The flag is now set where it means something: when the client has
+        # actually answered, or dismissed, the check-in.
+        return Response({'detail': 'Program complete',
+                         'current_week': plan.current_week,
+                         'program_complete': True})
     plan.current_week += 1
     plan.current_day_order = 0
     plan.save(update_fields=['current_week', 'current_day_order'])
     return Response(WorkoutPlanSerializer(plan).data)
+
+
+# ---------------------------------------------------------------------------
+# The end of a program.
+#
+# Reported 1 Dec: "Nothing happens on program complete. What happened on
+# progress questions and stuff? No way to see the actual workout card as
+# done. Nothing."
+#
+# Nothing happened because nothing was built. `ProgramCheckin` shipped as an
+# empty table in migration 0020, `goal_check_in_shown` shipped beside it, and
+# the only line that ever touched the flag was in `advance_week` -- which set
+# it to True at the exact moment the check-in should have appeared. The
+# client's single toast was the whole feature.
+#
+# What a check-in has to answer is "did eight weeks of this do anything",
+# and the app already holds the evidence: every set that was logged. So the
+# summary is computed from set logs rather than asked for, and the only
+# things asked are the ones only the client knows -- how it felt, and
+# whether the goal was met.
+# ---------------------------------------------------------------------------
+
+#: How many lifts the summary reports progress on. More than this and the
+#: card becomes a spreadsheet; the point is the headline.
+_SUMMARY_LIFTS = 6
+
+
+def _program_lift_progress(user, plan, unit):
+    """
+    First-to-last working weight for the lifts this plan actually trained.
+
+    Grouped by canonical name, so "Lat Pulldown" and "Lat Pull-Down" are one
+    lift and not two half-histories -- the same aliasing that made a plan
+    edit drop four exercises silently.
+
+    Only sets logged against THIS plan's rows count. A lift carried over
+    from a previous program would otherwise show its whole career here and
+    credit this program with it.
+    """
+    rows = (
+        SetLog.objects
+        .filter(exercise__day__plan=plan, workout_session__user=user,
+                is_completed=True, weight_kg__isnull=False,
+                weight_kg__gt=0)
+        .values('exercise_name', 'weight_kg', 'reps_completed',
+                'workout_session__started_at')
+        .order_by('workout_session__started_at')
+    )
+
+    by_lift = {}
+    for row in rows:
+        name = row['exercise_name'] or ''
+        canonical = exercise_names.canonical(name)
+        slot = by_lift.setdefault(exercise_names.key(canonical), {
+            'name': canonical, 'first': None, 'last': None, 'sets': 0,
+        })
+        slot['sets'] += 1
+        if slot['first'] is None:
+            slot['first'] = row['weight_kg']
+        slot['last'] = row['weight_kg']
+
+    def to_unit(kg):
+        return round(kg / KG_PER_LB, 1) if unit == 'lb' else round(kg, 1)
+
+    out = []
+    for slot in by_lift.values():
+        # One session is not a trend, and a lift that was logged once tells
+        # the client nothing about eight weeks.
+        if slot['sets'] < 2 or slot['first'] is None:
+            continue
+        start, end = to_unit(slot['first']), to_unit(slot['last'])
+        out.append({
+            'metric': slot['name'],
+            'start_value': start,
+            'end_value': end,
+            'change': round(end - start, 1),
+            'sets': slot['sets'],
+        })
+
+    # Biggest gain first; the lifts that went nowhere are still shown, below.
+    out.sort(key=lambda r: (-(r['change']), -r['sets']))
+    return out[:_SUMMARY_LIFTS]
+
+
+def _program_summary(user, plan):
+    """What the program actually produced, from the logs it produced."""
+    unit = _user_unit(user)
+
+    sessions = (
+        WorkoutSession.objects
+        .filter(user=user, exercise_day__plan=plan, is_completed=True)
+    )
+    workouts = sessions.count()
+
+    sets = SetLog.objects.filter(
+        exercise__day__plan=plan, workout_session__user=user,
+        is_completed=True)
+    set_count = sets.count()
+
+    volume_kg = 0.0
+    for row in sets.values('weight_kg', 'reps_completed'):
+        if row['weight_kg'] and row['reps_completed']:
+            volume_kg += row['weight_kg'] * row['reps_completed']
+    volume = (round(volume_kg / KG_PER_LB) if unit == 'lb'
+              else round(volume_kg))
+
+    planned = (
+        WorkoutDay.objects
+        .filter(plan=plan, is_rest_day=False)
+        .count()
+    )
+
+    return {
+        'plan_id': str(plan.id),
+        'title': plan.title,
+        'weeks': plan.duration_weeks or plan.current_week or 0,
+        'workouts_completed': workouts,
+        'workouts_planned': planned,
+        'sets_completed': set_count,
+        'volume': volume,
+        'unit': unit,
+        'specific_goal': plan.specific_goal or '',
+        'program_target': plan.program_target or None,
+        'lifts': _program_lift_progress(user, plan, unit),
+        'checked_in': plan.goal_check_in_shown,
+    }
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def workout_plan_summary(request, plan_id):
+    """The end-of-program numbers. Read-only, and safe to call at any time."""
+    plan = get_object_or_404(WorkoutPlan, pk=plan_id, user=request.user)
+    return Response(_program_summary(request.user, plan))
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def workout_plan_checkin(request, plan_id):
+    """
+    Record the client's answers, and only now mark the check-in done.
+
+    A dismissal (`{"dismissed": true}`) closes the card without storing an
+    opinion the client did not give. Either way the flag is set here, which
+    is the one place that can honestly claim the check-in was shown.
+    """
+    plan = get_object_or_404(WorkoutPlan, pk=plan_id, user=request.user)
+
+    if not request.data.get('dismissed'):
+        notes = (request.data.get('notes') or '').strip()
+        felt = (request.data.get('felt') or '').strip()
+        met_goal = request.data.get('met_goal')
+
+        reflection = []
+        if felt:
+            reflection.append('Felt: %s' % felt)
+        if met_goal is not None:
+            reflection.append('Met the goal: %s'
+                              % ('yes' if met_goal else 'not yet'))
+        if notes:
+            reflection.append(notes)
+
+        if reflection:
+            ProgramCheckin.objects.create(
+                user=request.user, plan=plan, metric='reflection',
+                notes='\n'.join(reflection))
+
+        # The measured half, stored beside the answers so the numbers that
+        # were on screen when they answered are the numbers kept. Recomputing
+        # later would re-read a plan that may since have been edited -- the
+        # same reason `SetLog.target_reps` is written rather than followed.
+        for lift in _program_lift_progress(request.user, plan,
+                                           _user_unit(request.user)):
+            ProgramCheckin.objects.create(
+                user=request.user, plan=plan, metric=lift['metric'],
+                start_value=lift['start_value'],
+                end_value=lift['end_value'])
+
+    if not plan.goal_check_in_shown:
+        plan.goal_check_in_shown = True
+        plan.save(update_fields=['goal_check_in_shown'])
+
+    return Response(_program_summary(request.user, plan))
 
 
 @api_view(['POST'])

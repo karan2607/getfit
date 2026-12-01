@@ -412,6 +412,15 @@ export const api = {
     advanceWeek: (id: string) =>
       request<WorkoutPlan & { program_complete?: boolean; detail?: string }>(`/api/workouts/plans/${id}/advance-week/`, { method: 'POST' }),
 
+    planSummary: (id: string) =>
+      request<ProgramSummary>(`/api/workouts/plans/${id}/summary/`),
+
+    programCheckin: (id: string, body: ProgramCheckinInput) =>
+      request<ProgramSummary>(`/api/workouts/plans/${id}/checkin/`, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+
     prepareWeek: (id: string) =>
       request<{ generated: number; exercises: string[] }>(`/api/workouts/plans/${id}/prepare-week/`, { method: 'POST' }),
 
@@ -867,6 +876,37 @@ export interface ProgramPhase {
   end_week: number
   name: string
   focus: string
+}
+
+/** One lift's first-to-last working weight over a finished program. */
+export interface ProgramLiftProgress {
+  metric: string
+  start_value: number
+  end_value: number
+  change: number
+  sets: number
+}
+
+export interface ProgramSummary {
+  plan_id: string
+  title: string
+  weeks: number
+  workouts_completed: number
+  workouts_planned: number
+  sets_completed: number
+  volume: number
+  unit: string
+  specific_goal: string
+  program_target: Record<string, unknown> | null
+  lifts: ProgramLiftProgress[]
+  checked_in: boolean
+}
+
+export interface ProgramCheckinInput {
+  felt?: string
+  met_goal?: boolean
+  notes?: string
+  dismissed?: boolean
 }
 
 export interface WorkoutPlan {

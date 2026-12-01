@@ -40,6 +40,8 @@ urlpatterns = [
     # only pre-warms ExerciseGuide rows for a week that already exists).
     path('workouts/plans/<uuid:plan_id>/weeks/<int:week_number>/prepare/',
          views.workout_plan_prepare_next_week, name='workout-plan-prepare-next-week'),
+    path('workouts/plans/<uuid:plan_id>/summary/', views.workout_plan_summary, name='workout-plan-summary'),
+    path('workouts/plans/<uuid:plan_id>/checkin/', views.workout_plan_checkin, name='workout-plan-checkin'),
     path('workouts/plans/<uuid:plan_id>/mark-rest-day/', views.workout_plan_mark_rest_day, name='workout-plan-mark-rest-day'),
     # Draft -> confirm -> apply -> verify. See api/plan_changes.py.
     # Plan-agnostic: the chat page has no plan id until it reads the draft.

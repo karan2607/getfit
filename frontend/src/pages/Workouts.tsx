@@ -25,6 +25,8 @@ import ConfirmModal from '../components/ConfirmModal'
 import TemplatePicker from '../components/workout/TemplatePicker'
 import { compressImage } from '../lib/imageUtils'
 import { shouldPromptNextWeek } from '../lib/nextWeekPrompt'
+import { isProgramComplete, shouldAskCheckin } from '../lib/programComplete'
+import { ProgramCompleteCard } from '../components/workout/ProgramCompleteCard'
 import { forgetActiveWorkout, rememberActiveWorkout } from '../lib/activeWorkout'
 
 // ── Generate Plan Flow ─────────────────────────────────────────────────────
@@ -850,8 +852,12 @@ function PlanDetail({ planId }: { planId: string }) {
     try {
       const result = await api.workouts.advanceWeek(plan.id)
       if (result.program_complete) {
+        // Do NOT set goal_check_in_shown here. This line is how the whole
+        // feature went missing: the client marked the check-in seen at the
+        // moment it should have opened, matching a server that did the
+        // same. The card below reads the flag, so setting it dismisses the
+        // card before it renders.
         showToast('Program complete! Great work.')
-        setPlan((p) => p ? { ...p, goal_check_in_shown: true } : p)
       } else {
         setPlan((p) => p ? { ...p, current_week: result.current_week } : p)
         setPreparingGuides(true)
@@ -915,6 +921,15 @@ function PlanDetail({ planId }: { planId: string }) {
     nextWeekReady,
     isPreparing: !!plan.is_preparing,
   })
+  // The last week, finished. `shouldPromptNextWeek` already refuses to fire
+  // here; this is what should have been happening instead.
+  const programDone = isProgramComplete({ days: currentWeekDays, currentWeek, maxWeek })
+  const askCheckin = shouldAskCheckin({
+    days: currentWeekDays,
+    currentWeek,
+    maxWeek,
+    checkedIn: !!plan.goal_check_in_shown,
+  })
 
   return (
     <>
@@ -969,6 +984,24 @@ function PlanDetail({ planId }: { planId: string }) {
           <p className="text-sm text-gray-500 mb-6">{plan.description}</p>
         )}
 
+        {askCheckin && (
+          <ProgramCompleteCard
+            planId={plan.id}
+            onDone={() => setPlan((p) => (p ? { ...p, goal_check_in_shown: true } : p))}
+          />
+        )}
+
+        {programDone && !askCheckin && (
+          <div className="bg-accent-50 border border-accent-200 rounded-xl px-4 py-3 mb-6 flex items-center gap-3">
+            <span className="w-6 h-6 rounded-full bg-accent-500 text-white text-xs font-bold flex items-center justify-center flex-shrink-0">
+              ✓
+            </span>
+            <p className="text-sm text-accent-700 font-medium">
+              Program complete — all {maxWeek} week{maxWeek !== 1 ? 's' : ''} done.
+            </p>
+          </div>
+        )}
+
         {/* Current week days */}
         <div className="mb-6">
           <div className="flex items-center justify-between mb-4">
@@ -997,8 +1030,14 @@ function PlanDetail({ planId }: { planId: string }) {
               <div key={day.id}>
                 {/* Day header */}
                 {(() => {
-                  const completedRecently = day.last_completed_at
-                    && (Date.now() - new Date(day.last_completed_at).getTime()) < 7 * 86_400_000
+                  // The tick expires after a week so a repeated week does
+                  // not open already ticked. A FINISHED program has no next
+                  // week, so there it stays: "No way to see the actual
+                  // workout card as done" was this window closing on a
+                  // program that was over.
+                  const completedRecently = !!day.last_completed_at
+                    && (programDone
+                        || (Date.now() - new Date(day.last_completed_at).getTime()) < 7 * 86_400_000)
                   return (
                 <div className="flex items-center gap-3 mb-3">
                   <span className={`w-6 h-6 rounded-full text-xs font-bold flex items-center justify-center flex-shrink-0 ${completedRecently ? 'bg-accent-100 text-accent-600' : 'bg-brand-100 text-brand-500'}`}>
