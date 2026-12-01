@@ -83,9 +83,14 @@ export function ProgramCompleteCard({
           <div className="grid grid-cols-3 gap-3 mt-5">
             <Stat
               value={`${summary.workouts_completed}`}
+              // "of N" only while it reads as a fraction. Completed counts
+              // SESSIONS and planned counts distinct training days, so
+              // repeating a day -- which the staging run did, and people do
+              // -- produced "3 of 2 workouts".
               label={summary.workouts_planned
+                && summary.workouts_completed <= summary.workouts_planned
                 ? `of ${summary.workouts_planned} workouts`
-                : 'workouts'}
+                : 'workouts done'}
             />
             <Stat value={`${summary.sets_completed}`} label="sets logged" />
             <Stat
