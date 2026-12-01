@@ -11,6 +11,8 @@ machine or a cable stack that is not a weight you can select, so the advice
 was unfollowable -- and it is the number a person is standing in front of
 the machine reading.
 """
+import datetime as dt
+
 from django.test import SimpleTestCase
 
 from api import weights
@@ -69,3 +71,36 @@ class RoundingTests(SimpleTestCase):
     def test_rounding_without_a_name_keeps_the_old_behaviour(self):
         """Callers that have no exercise still get the fine increment."""
         self.assertEqual(weights.round_to_increment(51.3, 'lb'), 52.5)
+
+
+class RepRangeChangeTests(SimpleTestCase):
+    """
+    The drawer's "about X lb" when the plan moves to a new rep range.
+
+    It was the one suggestion still rounded without the exercise, so a
+    machine could be told to go to 112.5 lb.
+    """
+
+    def analyze(self, name):
+        from api import exercise_types as et, views
+        logs = [
+            {'workout_session__started_at': dt.datetime(2026, 10, day, 10, 0),
+             'set_number': i + 1,
+             'weight_kg': 110 * weights.KG_PER_LB,
+             'reps_completed': 9,
+             'duration_seconds': None,
+             'target_reps': '8-12'}
+            for day in (8, 15) for i in range(3)
+        ]
+        return views._analyze_progression(
+            logs, target_reps=(6, 8), measurement_type=et.WEIGHT_REPS,
+            unit='lb', exercise_name=name)
+
+    def test_a_machine_estimate_lands_on_a_five(self):
+        res = self.analyze('Machine Chest Press')
+        self.assertEqual(res['direction'], 'rerange')
+        self.assertEqual(res['suggested_value'], 115)
+
+    def test_a_dumbbell_estimate_may_land_on_a_half_step(self):
+        res = self.analyze('Flat Dumbbell Press')
+        self.assertEqual(res['suggested_value'], 112.5)

@@ -4216,7 +4216,8 @@ def _describe_reps(reps):
             average)
 
 
-def _analyze_progression(logs, target_reps=None, measurement_type=None, unit='kg'):
+def _analyze_progression(logs, target_reps=None, measurement_type=None, unit='kg',
+                         exercise_name=None):
     """
     Group SetLog history by session date and detect a progression signal.
 
@@ -4381,7 +4382,9 @@ def _analyze_progression(logs, target_reps=None, measurement_type=None, unit='kg
         elif recent_avg and recent_avg > target_high:
             factor = min(1.10, 1.0 + weights._REP_STEP * (recent_avg - target_high))
         value = recent['value']
-        estimate = (round(weights._round_to_increment(value * factor, unit), 1)
+        # Rounded to what the equipment can make: a machine has no 102.5.
+        estimate = (round(weights._round_to_increment(value * factor, unit,
+                                                      exercise_name), 1)
                     if value and value > 0 and factor != 1.0 else value)
         if estimate is not None and value is not None and estimate > value:
             verdict = 'HEAVIER FOR FEWER REPS'
@@ -4614,7 +4617,7 @@ def _build_exercise_advice(user, exercise_name, measurement_type, reps, unit,
     low, high = _target_rep_range(reps)
     prog = _analyze_progression(
         logs, target_reps=(low, high), measurement_type=measurement_type,
-        unit=unit,
+        unit=unit, exercise_name=exercise_name,
     )
     direction = prog.get('direction')
     last = prog.get('last_value')
@@ -4966,6 +4969,7 @@ def workout_plan_prepare_week(request, plan_id):
                 target_reps=_target_rep_range(prescribed),
                 measurement_type=mtype,
                 unit=unit,
+                exercise_name=name,
             )
             hist_str = f' [Recent: {sets_summary}'
             if progression['summary']:
@@ -7824,7 +7828,7 @@ def _week_history_summary(user, exercises, unit='lb'):
         low, high = _target_rep_range(prescribed)
         prog = _analyze_progression(
             logs, target_reps=(low, high),
-            measurement_type=measurement_type, unit=unit)
+            measurement_type=measurement_type, unit=unit, exercise_name=name)
 
         line = prog.get('summary')
         if not line and prog.get('last_value') is not None:
