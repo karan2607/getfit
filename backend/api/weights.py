@@ -400,9 +400,30 @@ def live_factor(day_exercises, exercise, today_logs):
     return factor, note
 
 
+def _deload_for(exercise):
+    """
+    Whether the week this exercise sits in is a deload.
+
+    Reported 28 Nov, twice: "it says stay at 27.5 but my last ones were at
+    25", and the same at 40 against 35. The prose said "stay"; the number
+    was an increase, because the engine knew nothing about the week. It read
+    a deload's cut rep target the way it reads a strength block's -- fewer
+    reps, so more load -- and added an increment on top for having topped
+    the range.
+
+    Read from the plan rather than passed in, so every caller gets it: the
+    session screen and the exercise drawer run through here, and a hold that
+    only one of them applies is the two-numbers-for-one-lift bug again.
+    """
+    from .views import looks_like_a_deload
+    day = getattr(exercise, 'day', None)
+    return looks_like_a_deload(getattr(day, 'plan', None),
+                               getattr(day, 'week_number', 0) or 0)
+
+
 def suggest_weight(user, exercise, target_reps=None, unit='lb',
                    day_exercises=None, today_logs=None,
-                   exclude_session_id=None):
+                   exclude_session_id=None, deload=None):
     """
     A suggested working weight, or no number when there is nothing to go on.
 
@@ -412,6 +433,9 @@ def suggest_weight(user, exercise, target_reps=None, unit='lb',
 
     `today_logs` maps exercise id -> this session's sets so far (dicts with
     reps_completed / target_reps / is_completed), for the live adjustment.
+
+    `deload` overrides the week's own answer; left None it is read from the
+    plan. A deload week never raises the load -- see `_deload_for`.
     """
     from .views import _logged_name_variants, _target_rep_range
 
@@ -424,6 +448,8 @@ def suggest_weight(user, exercise, target_reps=None, unit='lb',
         return dict(blank, basis='this exercise does not carry a weight')
 
     day = exercise.day
+    if deload is None:
+        deload = _deload_for(exercise)
     if day_exercises is None:
         day_exercises = list(day.exercises.all().order_by('order'))
 
@@ -482,7 +508,11 @@ def suggest_weight(user, exercise, target_reps=None, unit='lb',
             factor *= max(0.75, 1.0 - _REP_STEP * (low - performed))
             rep_cut = True
             notes.append('target %s reps against %d performed' % (target, performed))
-        elif performed > high:
+        elif performed > high and not deload:
+            # Fewer reps normally means more load -- that is what a
+            # strength block does. In a deload the reps come down because
+            # the WORK is coming down, so reading the cut target as a cue
+            # to add weight inverts the week's whole intent.
             factor *= min(1.10, 1.0 + _REP_STEP * (performed - high))
             notes.append('target %s reps against %d performed' % (target, performed))
 
@@ -506,7 +536,7 @@ def suggest_weight(user, exercise, target_reps=None, unit='lb',
         if not rep_cut:
             factor *= _PULLBACK
         notes.append('last session missed the target, so pulling back')
-    elif chosen['topped'] and today_fresh and not rep_cut:
+    elif chosen['topped'] and today_fresh and not rep_cut and not deload:
         factor *= _BUMP
         notes.append('every set done at the top of the range last time')
 
@@ -516,7 +546,14 @@ def suggest_weight(user, exercise, target_reps=None, unit='lb',
         factor *= live
         notes.append(live_note)
 
-    factor = min(_FACTOR_MAX, max(_FACTOR_MIN, factor))
+    # A deload holds, or pulls back -- it never adds. The two upward
+    # adjustments are skipped above, but day type and the live reading can
+    # also push over 1.0, so the ceiling is enforced here as well: whatever
+    # stacks up, the answer cannot exceed what was actually lifted.
+    ceiling = 1.0 if deload else _FACTOR_MAX
+    factor = min(ceiling, max(_FACTOR_MIN, factor))
+    if deload:
+        notes.append('deload week, so holding at most what was lifted')
     # Assisted machines log negative load; scaling a negative number inverts
     # every adjustment, so those get the last weight as-is.
     raw = base_kg * factor if base_kg > 0 else base_kg
@@ -585,6 +622,11 @@ def suggest_for_session(session, unit='lb', actuals=None):
     if day is None:
         return {}
     day_exercises = list(day.exercises.all().order_by('order'))
+    # Once for the day, not once per exercise: it reads every row of two
+    # weeks to compare their volume.
+    from .views import looks_like_a_deload
+    deload = looks_like_a_deload(getattr(day, 'plan', None),
+                                 getattr(day, 'week_number', 0) or 0)
 
     today = {}
     for log in session.set_logs.all():
@@ -617,5 +659,6 @@ def suggest_for_session(session, unit='lb', actuals=None):
             continue
         out[str(ex.id)] = suggest_weight(
             session.user, ex, unit=unit, day_exercises=day_exercises,
-            today_logs=today_logs, exclude_session_id=session.id)
+            today_logs=today_logs, exclude_session_id=session.id,
+            deload=deload)
     return out

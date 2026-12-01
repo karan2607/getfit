@@ -4178,7 +4178,11 @@ def _build_exercise_advice(user, exercise_name, measurement_type, reps, unit,
     if exercise is not None and measurement_type in _WEIGHTED_TYPES:
         from . import weights
         early = weights.suggest_weight(
-            user, exercise, target_reps=reps, unit=unit).get('weight')
+            user, exercise, target_reps=reps, unit=unit,
+            # Already read above; passing it saves the engine reading two
+            # weeks of rows again, and guarantees both screens hold on the
+            # same answer rather than each deciding for itself.
+            deload=deload).get('weight')
 
     if not direction or last is None:
         if early is None:
@@ -4220,9 +4224,17 @@ def _build_exercise_advice(user, exercise_name, measurement_type, reps, unit,
             # The plan has deliberately pulled the load back. Whatever the
             # history says, the number for this week is the one in the plan.
             hold = suggested if suggested is not None else last
+            # "Stay at" has to be true. The engine cannot go above what was
+            # lifted in a deload week any more, but it can still come down
+            # for fatigue -- and a lower number announced as "stay" is the
+            # same kind of lie the increase was.
+            lead = (f'Deload week — stay at {hold}{unit}'
+                    if last is None or hold >= last
+                    else f'Deload week — ease back to {hold}{unit} '
+                         f'from {last}{unit}')
             out['recommended_weight'] = (
-                f'Deload week — stay at {hold}{unit} and stop at the '
-                f'prescribed {target} reps. Recovery is the work.')
+                f'{lead} and stop at the prescribed {target} reps. '
+                f'Recovery is the work.')
         elif suggested is not None:
             # The number is the engine's. The sentence keeps the wording the
             # prose path had earned, because "that is where you last hit the
