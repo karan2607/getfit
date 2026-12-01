@@ -905,7 +905,15 @@ EXHAUSTED_STATE="${GETFIT_EXHAUSTED_STATE:-$HOME/.getfit-loop-exhausted}"
 EXHAUSTED_EVERY="${GETFIT_EXHAUSTED_EVERY:-86400}"
 #: Unpushed-commit alarm: where the last warning time is kept, and how
 #: often to repeat it. Same shape as the two alarms above.
-UNPUSHED_STATE="${UNPUSHED_STATE:-$STATE_DIR/unpushed}"
+# $STATE_DIR until 1 Dec, and $STATE_DIR has never existed. Under `set -u`
+# that killed the whole script at this line, so every pass since the alarm
+# shipped on 24 Nov died before reading the queue -- 900 seconds apart, into
+# a stderr file nobody reads, while /tmp/getfit-loop.out stayed empty and the
+# log kept its last entry from the 24th. Six items sat at "new" for a week.
+#
+# The alarm that was supposed to catch the loop failing silently was the
+# thing that made it fail silently.
+UNPUSHED_STATE="${UNPUSHED_STATE:-$HOME/.getfit-loop-unpushed}"
 UNPUSHED_EVERY="${UNPUSHED_EVERY:-21600}"
 
 report_exhausted() {
@@ -946,6 +954,18 @@ retry_failed() {
   log "re-queued $n item(s)"
   rm -f "$EXHAUSTED_STATE"
 }
+
+# Stop here when only the definitions are wanted.
+#
+# This exists because of the bug above: every test of this script eval'd
+# individual function bodies out of the file with awk, so no test ever ran
+# the assignments between them, and an undefined variable at the module
+# level was invisible to all of them. Sourcing the real file with this set
+# runs every line that is not inside a function, under the same `set -u`
+# the launchd job uses.
+if [[ -n "${GETFIT_LOAD_ONLY:-}" ]]; then
+  return 0 2>/dev/null || exit 0
+fi
 
 if [[ "${1:-}" == "--retry-failed" ]]; then
   acquire_lock || exit 0
