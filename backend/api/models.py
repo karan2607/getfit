@@ -572,6 +572,22 @@ class SetLog(models.Model):
     # showed every past set the plan's latest target. Blank on sets logged
     # before this was recorded.
     target_reps = models.CharField(max_length=100, blank=True, default='')
+    # Which program, and which week of it, this set was performed in.
+    #
+    # `exercise` is SET_NULL and an AI plan edit replaces rows, so the chain
+    # exercise -> day -> plan -> week_number breaks exactly when a plan is
+    # edited -- and then the set vanishes from its own program's totals,
+    # silently. `exercise_name` and `WorkoutSession.day_name` are already
+    # denormalized for that reason; the plan and the week were the part
+    # still being derived.
+    #
+    # Recorded rather than looked up, for the same reason as `target_reps`
+    # right above: reading it through the FK answers with the plan as it is
+    # NOW, not as it was when the set was logged.
+    plan = models.ForeignKey('WorkoutPlan', on_delete=models.SET_NULL,
+                             null=True, blank=True,
+                             related_name='set_logs')
+    week_number = models.PositiveIntegerField(null=True, blank=True)
     set_number = models.PositiveIntegerField()
     # Which of these carry meaning depends on the parent Exercise's
     # measurement_type. See api/exercise_types.FIELD_CONTRACT -- it is enforced on
